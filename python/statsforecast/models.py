@@ -4698,22 +4698,34 @@ def _window_average(
     h: int,  # forecasting horizon
     fitted: bool,  # fitted values
     window_size: int,  # window size
+    recursive: bool = False,
 ) -> Dict[str, np.ndarray]:
     if fitted:
         raise NotImplementedError("return fitted")
     if y.size < window_size:
         return {"mean": np.full(h, np.nan, dtype=y.dtype)}
+    if recursive and h > 1:
+        # Each step sees the last window_size values, including earlier forecasts.
+        history = np.empty(window_size + h, dtype=y.dtype)
+        history[:window_size] = y[-window_size:]
+        for i in range(window_size, window_size + h):
+            history[i] = history[i - window_size : i].mean()
+        return {"mean": history[window_size:].copy()}
     wavg = y[-window_size:].mean()
     mean = _repeat_val(val=wavg, h=h)
     return {"mean": mean}
 
 
 class WindowAverage(_TS):
+    # Models saved before this option was introduced have no instance attribute.
+    recursive: bool = False
+
     def __init__(
         self,
         window_size: int,
         alias: str = "WindowAverage",
         prediction_intervals: Optional[ConformalIntervals] = None,
+        recursive: bool = False,
     ):
         r"""WindowAverage model.
 
@@ -4730,7 +4742,14 @@ class WindowAverage(_TS):
             alias (str): Custom name of the model.
             prediction_intervals (Optional[ConformalIntervals]): Information to compute conformal prediction intervals.
                 This is required for generating future prediction intervals.
-        r"""
+            recursive (bool): If True, append each prediction to the window and
+                drop its oldest value before forecasting the next step. For example,
+                a window of [2, 4] gives [3, 3.5, 3.25] over three steps. By default
+                the last observed window's mean is repeated at every step.
+        """
+        if recursive and window_size < 1:
+            raise ValueError("window_size must be positive for recursive forecasts.")
+        self.recursive = recursive
         self.window_size = window_size
         self.alias = alias
         self.prediction_intervals = prediction_intervals
@@ -4756,6 +4775,8 @@ class WindowAverage(_TS):
         y = _ensure_float(y)
         mod = _window_average(y=y, h=1, window_size=self.window_size, fitted=False)
         self.model_ = dict(mod)
+        if self.recursive:
+            self.model_["window"] = y[-self.window_size :].copy()
         self._store_cs(y=y, X=X)
         return self
 
@@ -4775,8 +4796,16 @@ class WindowAverage(_TS):
         Returns:
             dict: Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
         """
-        mean = _repeat_val(self.model_["mean"][0], h=h)
-        res = {"mean": mean}
+        if "window" in self.model_:
+            res = _window_average(
+                y=self.model_["window"],
+                h=h,
+                fitted=False,
+                window_size=self.window_size,
+                recursive=True,
+            )
+        else:
+            res = {"mean": _repeat_val(self.model_["mean"][0], h=h)}
         if level is None:
             return res
         level = sorted(level)
@@ -4824,7 +4853,9 @@ class WindowAverage(_TS):
             dict: Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
         """
         y = _ensure_float(y)
-        res = _window_average(y=y, h=h, fitted=fitted, window_size=self.window_size)
+        res = _window_average(
+            y=y, h=h, fitted=fitted, window_size=self.window_size, recursive=self.recursive
+        )
         res = dict(res)
         if level is None:
             return res

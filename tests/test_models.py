@@ -1308,6 +1308,31 @@ class TestWindowAverage:
         fcst_w_avg = w_avg.predict(12)
         np.testing.assert_allclose(fcst_w_avg["mean"], np.repeat(ap[-24:].mean(), 12))
 
+    def test_recursive_window_average(self):
+        y = np.array([10.0, 2.0, 4.0])
+        model = WindowAverage(window_size=2, recursive=True)
+        expected = [3.0, 3.5, 3.25]
+        np.testing.assert_array_equal(model.forecast(y, h=3)["mean"], expected)
+        model.fit(y)
+        y[-1] = 100.0
+        # Fitting takes a snapshot and predict must not advance the window.
+        np.testing.assert_array_equal(model.predict(h=2)["mean"], expected[:2])
+        np.testing.assert_array_equal(model.predict(h=3)["mean"], expected)
+
+    def test_recursive_window_average_short_history(self):
+        model = WindowAverage(window_size=3, recursive=True)
+        y = np.array([2.0, 4.0])
+        assert np.isnan(model.forecast(y, h=3)["mean"]).all()
+        assert np.isnan(model.fit(y).predict(h=3)["mean"]).all()
+
+    def test_recursive_window_average_intervals(self):
+        model = WindowAverage(
+            window_size=3,
+            recursive=True,
+            prediction_intervals=ConformalIntervals(h=6, n_windows=2),
+        )
+        assert_class(model, x=ap, h=6, skip_insample=True, level=[80, 95])
+
     def test_window_average_conformal_prediction(self):
         w_avg = WindowAverage(window_size=24)
         w_avg = w_avg.fit(ap)
